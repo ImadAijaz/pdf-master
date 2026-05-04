@@ -91,7 +91,9 @@ export default function Viewer({ onPageSize, onCurrentPageChange, onPickFiles }:
 
           <h2 className="text-4xl md:text-5xl font-semibold tracking-tight text-slate-900 mb-4 leading-[1.1]">
             <span className="brand-text">PDF Master</span>{" "}
-            <span className="text-slate-900">for your team</span>
+            <span className="text-slate-900">for </span>
+            <span style={{ color: "#7a0528" }}>WCGTX</span>
+            <span className="text-slate-900"> team</span>
           </h2>
           <p className="text-base md:text-lg text-slate-600 mb-8 max-w-md mx-auto">
             View, edit, annotate, sign, and fill forms on PDF documents — all in your browser, all in one place.
