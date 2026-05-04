@@ -13,27 +13,24 @@ import { useStore, getActiveTab } from "@/lib/store";
 import type { ToolMode, TextAnnotation } from "@/lib/types";
 
 /**
- * Wrap the current Selection range in a span carrying an inline style. Used
- * for per-character formatting that document.execCommand can't do directly
- * (e.g. exact pixel font-size).
+ * Strip inline `font-size` and/or `font-family` declarations from any
+ * descendant span/font tags inside an HTML string. Used when the user changes
+ * size/family on a whole annotation: previous per-selection wraps would
+ * otherwise override the wrapper-level style and the change wouldn't show.
  */
-function wrapSelectionWithStyle(styleText: string): void {
-  const sel = window.getSelection();
-  if (!sel || sel.rangeCount === 0) return;
-  const range = sel.getRangeAt(0);
-  if (range.collapsed) return;
-  const span = document.createElement("span");
-  span.setAttribute("style", styleText);
-  try {
-    span.appendChild(range.extractContents());
-    range.insertNode(span);
-    // Keep the new span selected so the user can see the result.
-    range.selectNodeContents(span);
-    sel.removeAllRanges();
-    sel.addRange(range);
-  } catch {
-    /* noop — wrapping can fail if the selection crosses element boundaries */
+function stripInlineStyleProps(html: string, props: string[]): string {
+  if (!html) return html;
+  if (typeof document === "undefined") return html;
+  const div = document.createElement("div");
+  div.innerHTML = html;
+  div.querySelectorAll<HTMLElement>("[style]").forEach((el) => {
+    for (const p of props) el.style.removeProperty(p);
+    if (!el.getAttribute("style")) el.removeAttribute("style");
+  });
+  if (props.includes("font-family")) {
+    div.querySelectorAll<HTMLElement>("font[face]").forEach((el) => el.removeAttribute("face"));
   }
+  return div.innerHTML;
 }
 
 interface Props {
@@ -52,8 +49,6 @@ export default function Toolbar(props: Props) {
   const setTool = useStore((s) => s.setTool);
   const color = useStore((s) => s.toolColor);
   const setColor = useStore((s) => s.setToolColor);
-  const stroke = useStore((s) => s.toolStroke);
-  const setStroke = useStore((s) => s.setToolStroke);
   const fontSize = useStore((s) => s.toolFontSize);
   const setFontSize = useStore((s) => s.setToolFontSize);
   const fontFamily = useStore((s) => s.toolFontFamily);
@@ -101,7 +96,19 @@ export default function Toolbar(props: Props) {
     if (patch.italic !== undefined) setItalic(patch.italic);
 
     if (selectedTextAnn) {
-      updateAnnotation(selectedTextAnn.id, patch);
+      // When font-size or font-family change, strip any nested inline overrides
+      // from the saved rich-text HTML — otherwise old <span style="font-size">
+      // wrappers from earlier per-selection edits would still win.
+      const stripProps: string[] = [];
+      if (patch.fontSize !== undefined) stripProps.push("font-size");
+      if (patch.fontFamily !== undefined) stripProps.push("font-family");
+      const cleanedText = stripProps.length
+        ? stripInlineStyleProps(selectedTextAnn.text || "", stripProps)
+        : undefined;
+      updateAnnotation(
+        selectedTextAnn.id,
+        cleanedText !== undefined ? { ...patch, text: cleanedText } : patch,
+      );
       pushHistory("Style change");
       return;
     }
@@ -179,27 +186,17 @@ export default function Toolbar(props: Props) {
     else applyStyle({ italic: !(selectedTextAnn?.italic ?? italic) });
   };
 
-  /** Apply a color/font/family change to either the selection inside a focused
-   *  contentEditable (per-character) or the selected annotation. */
+  /** Apply a color change to the current selection inside a focused
+   *  contentEditable (per-character). Font size and font family always apply
+   *  to the whole annotation — wrapping per-selection caused too many
+   *  conflicts with the wrapper style. */
   const handleInlineStyle = (patch: Partial<TextAnnotation>) => {
     const ce = document.activeElement as HTMLElement | null;
-    if (ce && ce.isContentEditable) {
-      if (patch.color !== undefined) {
-        document.execCommand("foreColor", false, patch.color);
-      }
-      if (patch.fontFamily !== undefined) {
-        document.execCommand("fontName", false, patch.fontFamily);
-      }
-      if (patch.fontSize !== undefined) {
-        // execCommand fontSize accepts 1..7 only; we wrap selection in a span
-        // with the exact pixel size instead.
-        wrapSelectionWithStyle(`font-size: ${patch.fontSize}px`);
-      }
+    if (ce && ce.isContentEditable && patch.color !== undefined &&
+        patch.fontSize === undefined && patch.fontFamily === undefined) {
+      document.execCommand("foreColor", false, patch.color);
       ce.dispatchEvent(new InputEvent("input", { bubbles: true }));
-      // Reflect the change in the toolbar state.
-      if (patch.color !== undefined) setColor(patch.color);
-      if (patch.fontSize !== undefined) setFontSize(patch.fontSize);
-      if (patch.fontFamily !== undefined) setFontFamily(patch.fontFamily);
+      setColor(patch.color);
       return;
     }
     applyStyle(patch);
@@ -266,24 +263,17 @@ export default function Toolbar(props: Props) {
         Color
         <input type="color"
                value={selectedTextAnn?.color || color}
-               onMouseDown={swallowFocus}
                onChange={(e) => handleInlineStyle({ color: e.target.value })}
                className="w-7 h-7 rounded bg-white border border-slate-300 cursor-pointer" />
-      </label>
-      <label className="flex items-center gap-1 text-xs text-slate-600">
-        Size
-        <input type="range" min={1} max={20} value={stroke} onChange={(e) => setStroke(Number(e.target.value))} />
-        <span className="w-6 text-right">{stroke}</span>
       </label>
       <label className="flex items-center gap-1 text-xs text-slate-600">
         Font
         <select
           value={selectedTextAnn?.fontFamily || fontFamily}
-          onMouseDown={swallowFocus}
           onChange={(e) => handleInlineStyle({ fontFamily: e.target.value })}
           className="input"
           style={{ fontFamily: selectedTextAnn?.fontFamily || fontFamily }}
-          title="Font family (applies to selected characters when editing)"
+          title="Font family"
         >
           <option value="Helvetica">Helvetica</option>
           <option value="Times New Roman">Times New Roman</option>
@@ -293,11 +283,10 @@ export default function Toolbar(props: Props) {
           <option value="Verdana">Verdana</option>
           <option value="Trebuchet MS">Trebuchet</option>
         </select>
-        <input type="number" min={6} max={96}
+        <input type="number" min={2} max={50}
           value={selectedTextAnn?.fontSize || fontSize}
-          onMouseDown={swallowFocus}
-          onChange={(e) => handleInlineStyle({ fontSize: Number(e.target.value) })}
-          className="input w-14" title="Font size (applies to selected characters when editing)" />
+          onChange={(e) => handleInlineStyle({ fontSize: Math.max(2, Math.min(50, Number(e.target.value) || 16)) })}
+          className="input w-14" title="Font size" />
         <button
           className={clsx("tool-btn", (selectedTextAnn?.bold ?? bold) && "active")}
           onMouseDown={swallowFocus}
