@@ -7,10 +7,10 @@ import { NextRequest, NextResponse } from "next/server";
 export const runtime = "nodejs";
 
 export async function POST(req: NextRequest) {
-  const password = req.nextUrl.searchParams.get("password") || "";
-  if (!password) {
-    return NextResponse.json({ error: "Password required" }, { status: 400 });
-  }
+  // Empty password is allowed — many "secured" PDFs (signed documents with
+  // permission locks) unlock with an empty user password. mupdf will return
+  // a failure if the document genuinely requires a non-empty password.
+  const password = req.nextUrl.searchParams.get("password") ?? "";
 
   const buf = Buffer.from(await req.arrayBuffer());
   if (!buf.length) {

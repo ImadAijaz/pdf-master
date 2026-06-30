@@ -284,17 +284,48 @@ function Home() {
     try {
       for (const file of Array.from(files)) {
         const buf = new Uint8Array(await file.arrayBuffer());
-        // If the PDF is password-protected, route through the unlock modal
-        // instead of trying to open it directly.
-        if (isPdfEncrypted(buf)) {
+        // Just try to open the PDF. pdf.js raises PasswordException only for
+        // genuinely encrypted documents — the previous naive byte-scan for
+        // "/Encrypt" was giving false positives on plain PDFs that happened
+        // to contain that literal string somewhere in their object streams.
+        try {
+          const doc = await pdfjsLib.getDocument({ data: buf.slice() }).promise;
+          addTab({
+            id: uuid(), name: file.name, bytes: buf, pageCount: doc.numPages,
+          });
+          pushHistory("Open document");
+        } catch (err: any) {
+          if (err?.name !== "PasswordException") throw err;
+
+          // Many signed / "secured" PDFs trip pdf.js's PasswordException even
+          // though they open with an empty password (the publisher set an
+          // owner password to lock down permissions but left the user
+          // password blank). Try the server-side unlock with an empty
+          // password as an automatic fallback — only prompt the user if
+          // that also fails.
+          try {
+            const res = await fetch(`/api/unlock?password=${encodeURIComponent("")}`, {
+              method: "POST",
+              body: buf,
+              headers: { "Content-Type": "application/pdf" },
+            });
+            if (res.ok) {
+              const decrypted = new Uint8Array(await res.arrayBuffer());
+              const doc = await pdfjsLib.getDocument({ data: decrypted.slice() }).promise;
+              addTab({
+                id: uuid(),
+                name: file.name,
+                bytes: decrypted,
+                pageCount: doc.numPages,
+              });
+              pushHistory("Open document");
+              continue;
+            }
+          } catch {
+            /* fall through to user-password prompt */
+          }
           setUnlockState({ bytes: buf, name: file.name });
-          continue;
         }
-        const doc = await pdfjsLib.getDocument({ data: buf.slice() }).promise;
-        addTab({
-          id: uuid(), name: file.name, bytes: buf, pageCount: doc.numPages,
-        });
-        pushHistory("Open document");
       }
       toast.push("success", `Opened ${Array.from(files).length} document${files.length > 1 ? "s" : ""}.`);
     } catch (e) {
